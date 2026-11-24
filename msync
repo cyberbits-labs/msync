@@ -32,6 +32,9 @@ Options:
   --temporary-directory    Customize temporary directory (not needed in most cases)
   --warning-timeout        Warn if transfer takes more than timeout (in seconds)
   --rsync-option           Pass additional options to rsync
+  --retries                Number of times to retry a failed transfer (default: 3, 0 disables retries)
+  --retry-delay            Delay in seconds before the first retry, doubled after each failure (default: 60)
+  --retry-max-delay        Upper bound in seconds for the delay between retries (default: 900)
 USAGE
 
     exit 1
@@ -115,6 +118,64 @@ rsync_cmd() {
     return "${exit_status}"
 }
 
+# Exit codes for which retrying is pointless because the failure is not transient
+# (see EXIT VALUES in rsync(1))
+is_retryable() {
+    case $1 in
+    1|2|3|4) return 1;; # syntax/usage error, protocol incompatibility, file selection error, unsupported action
+    20) return 1;;      # interrupted by a signal (e.g. SIGINT/SIGTERM)
+    25) return 1;;      # --max-delete limit stopped deletions
+    126|127) return 1;; # command not executable or not found
+    *) return 0;;
+    esac
+}
+
+# Run rsync_cmd, retrying with exponential backoff on transient failures
+sync_with_retries() {
+    local attempt=1
+    local delay=${retry_delay}
+    local status
+    local attempt_output
+
+    while true; do
+        status=0
+        attempt_output=""
+
+        if [[ -n "${verbose}" ]]; then
+            # shellcheck disable=SC2310
+            rsync_cmd "$@" || status=$?
+        else
+            # shellcheck disable=SC2310
+            attempt_output=$(rsync_cmd "$@") || status=$?
+        fi
+
+        [[ "${status}" -ne 0 ]] || return 0
+
+        # shellcheck disable=SC2310
+        if ! is_retryable "${status}"; then
+            verbose "rsync failed with non-retryable exit status ${status}"
+            break
+        fi
+
+        if [[ "${attempt}" -gt "${retries}" ]]; then
+            [[ "${retries}" -eq 0 ]] || warn "Sync failed after ${attempt} attempts, giving up."
+            break
+        fi
+
+        verbose "Sync failed with exit status ${status} (attempt ${attempt}/$((retries + 1))), retrying in ${delay} s..."
+        warning_timeout=$((warning_timeout + delay))
+        sleep "${delay}"
+
+        attempt=$((attempt + 1))
+        delay=$((delay * 2))
+        [[ "${delay}" -le "${retry_max_delay}" ]] || delay=${retry_max_delay}
+    done
+
+    [[ -z "${attempt_output}" ]] || warn "${attempt_output}"
+
+    return "${status}"
+}
+
 verbose() {
     [[ -z "${verbose}" ]] || warn "$@"
 }
@@ -134,6 +195,9 @@ destination_path=""
 last_update_sync=""
 last_update_url=""
 random_delay=1
+retries=3
+retry_delay=60
+retry_max_delay=900
 skip_connection_check=""
 ssl=""
 temporary_directory="/srv/tmp"
@@ -159,6 +223,9 @@ while true; do
     --quiet) verbose=""; shift;;
     --random-delay) shift; random_delay=$1; shift;;
     --rsync-option) shift; rsync_options+=("$1"); shift;;
+    --retries) shift; retries=$1; shift;;
+    --retry-delay) shift; retry_delay=$1; shift;;
+    --retry-max-delay) shift; retry_max_delay=$1; shift;;
     --skip-connection-check) skip_connection_check=1; shift;;
     --ssl|--tls) ssl=1; skip_connection_check=1; shift;;
     --temporary-directory) shift; temporary_directory=$1; shift;;
@@ -184,6 +251,13 @@ if [[ -n "${last_update_sync}" && -z "${last_update_url}" ]]; then
      warn "--last-update-sync requires --last-update-url to be set."
      exit 1
 fi
+
+for option in retries retry_delay retry_max_delay; do
+    if [[ ! "${!option}" =~ ^[0-9]+$ ]]; then
+        warn "--${option//_/-} must be a non-negative integer."
+        exit 1
+    fi
+done
 
 verbose "Verbose mode is on"
 
@@ -243,8 +317,10 @@ if [[ -n "${last_update_url}" ]] || [[ "${checksum}" = 1 ]]; then
             verbose "Files are identical, doing partial sync"
             verbose "Syncing ${rsync_uri}${last_update_sync}"
 
-            rsync_cmd "${rsync_uri}${last_update_sync}" "${destination_path}/"
-            exit $?
+            exit_status=0
+            # shellcheck disable=SC2310
+            sync_with_retries "${rsync_uri}${last_update_sync}" "${destination_path}/" || exit_status=$?
+            exit "${exit_status}"
         else
             verbose "Files are different, doing full sync"
         fi
@@ -255,17 +331,8 @@ else
     verbose "--last-update-url unset or checksum enabled, doing full sync"
 fi
 
-set +e
-if [[ -n "${verbose}" ]]; then
-    rsync_cmd "${rsync_uri}" "${destination_path}"
-else
-    output=$(rsync_cmd "${rsync_uri}" "${destination_path}")
-fi
-exit_status=$?
-set -e
-
-if [[ -z "${verbose}" && ${exit_status} -ne 0 ]]; then
-    warn "${output}"
-fi
+exit_status=0
+# shellcheck disable=SC2310
+sync_with_retries "${rsync_uri}" "${destination_path}" || exit_status=$?
 
 exit "${exit_status}"
