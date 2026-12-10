@@ -33,7 +33,7 @@ Options:
   --warning-timeout        Warn if transfer takes more than timeout (in seconds)
   --rsync-option           Pass additional options to rsync
   --retries                Number of times to retry a failed transfer (default: 3, 0 disables retries)
-  --retry-delay            Delay in seconds before the first retry, doubled after each failure (default: 60)
+  --retry-delay            Delay in seconds before the first retry, doubled after each failure (default: 300)
   --retry-max-delay        Upper bound in seconds for the delay between retries (default: 900)
 USAGE
 
@@ -190,7 +190,7 @@ last_update_sync=""
 last_update_url=""
 random_delay=1
 retries=3
-retry_delay=60
+retry_delay=300
 retry_max_delay=900
 skip_connection_check=""
 ssl=""
