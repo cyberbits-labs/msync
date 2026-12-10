@@ -271,6 +271,9 @@ exit_handler() {
 
 trap exit_handler EXIT
 
+# msync does not check that the destination filesystem is mounted: it assumes
+# the mount point was made immutable while unmounted (chattr +i, see README.md),
+# so this fails with "Operation not permitted" if the filesystem is not mounted
 [[ -z "${destination_path}" ]] || [[ -d "${destination_path}" ]] || mkdir -p "${destination_path}"
 [[ -d "${temp_dir}" ]] || mkdir -p "${temp_dir}"
 
