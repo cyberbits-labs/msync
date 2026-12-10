@@ -72,7 +72,7 @@ rsync_cmd() {
     else
       # unless checksum=0,
       # enable checksum 1% of the time to catch random data corruptions
-      [[ -z "${checksum}" ]] || [[ $((RANDOM % 100)) -ne 0 ]] || cmd+=(--checksum)
+      [[ "${checksum}" = 0 ]] || [[ $((RANDOM % 100)) -ne 0 ]] || cmd+=(--checksum)
     fi
 
     [[ -z "${verbose}" ]] || cmd+=(--verbose --stats)
